@@ -49,8 +49,22 @@ const F=await import(V+'firestore.js');
 const {getAI,getGenerativeModel,GoogleAIBackend}=await import(V+'ai.js');
 
 // 1. PASTE YOUR FIREBASE CONFIG AND ADMIN EMAIL HERE
-const firebaseConfig={apiKey:"PASTE",authDomain:"PASTE",projectId:"PASTE",appId:"PASTE"};
-const ADMIN_EMAIL="admin@example.com";
+// Import the functions you need from the SDKs you need
+// TODO: Add SDKs for Firebase products that you want to use
+// https://firebase.google.com/docs/web/setup#available-libraries
+
+// Your web app's Firebase configuration
+const firebaseConfig = {
+  apiKey: "AIzaSyAN-FsSiKfnXJHRKsZxR2P_FZnWKkU1YOI",
+  authDomain: "receipt-system-7d763.firebaseapp.com",
+  projectId: "receipt-system-7d763",
+  storageBucket: "receipt-system-7d763.firebasestorage.app",
+  messagingSenderId: "308803079153",
+  appId: "1:308803079153:web:b0fe6bb992f50bf3add250"
+};
+
+
+const ADMIN_EMAIL="ismailalawy10@yahoo.com";
 const MODEL="gemini-3.8-flash";
 
 const app=initializeApp(firebaseConfig), auth=A.getAuth(app), db=F.getFirestore(app);

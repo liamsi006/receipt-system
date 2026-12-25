@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt Scanner</title>
+<style>
+:root{color-scheme:light;--bg:#eef1f0;--card:#fff;--ink:#1c2b27;--line:#b9c4bf;--go:#0b6e4f;--on:#fff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121917;--card:#1c2523;--ink:#e6eeeb;--line:#40504a;--go:#5cd1a6;--on:#08251b}}
+body{margin:0 auto;max-width:900px;padding:20px;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+section{background:var(--card);padding:16px;border-radius:10px;margin-bottom:16px;overflow-x:auto}
+input,select,button{font:inherit;padding:9px;margin:4px 4px 4px 0;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);max-width:100%}
+button{background:var(--go);color:var(--on);cursor:pointer}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);text-align:left;padding:4px}
+td input{width:100%;min-width:60px;box-sizing:border-box}
+[hidden]{display:none}
+td,th{border:1px solid var(--line);white-space:nowrap}tfoot td{font-weight:700}button.off{background:var(--card);color:var(--go)}
+</style></head><body>
+<h1>Receipt System</h1>
+<p id="msg" role="status"></p>
+<section id="login">
+  <button id="tabAdmin" class="off">Admin login</button><button id="tabUser">Scanner login</button><br>
+  <input id="email" type="email" placeholder="Email" autocomplete="email">
+  <input id="pass" type="password" placeholder="Password" autocomplete="current-password">
+  <button id="signin">Log in</button>
+</section>
+<button id="logout" hidden>Log out</button>
+<main id="scanner" hidden>
+  <section>
+    <select id="shop" aria-label="Shop"></select><br>
+    <input id="newshop" placeholder="Other shop name" maxlength="60"><button id="addshop">Add shop</button>
+  </section>
+  <section>
+    <p><label>Scan with camera <input class="photo" type="file" accept="image/*" capture="environment"></label></p>
+    <p><label>Add from gallery <input class="photo" type="file" accept="image/*"></label></p>
+  </section>
+  <section><h3>My receipts</h3><table><thead><tr><th>Date<th>Shop<th>Items<th>Total<th></tr></thead><tbody id="mine"></tbody></table></section>
+</main>
+<main id="admin" hidden>
+  <section><h3>Shop sales</h3><p id="best"></p>
+    <table><thead><tr><th>Shop<th>Today<th>This week<th>This month<th>This year<th>All time<th>Share<th>Receipts<th>Average<th>Top product</tr></thead><tbody id="stats"></tbody><tfoot id="statsum"></tfoot></table></section>
+  <section><h3>Live sheet</h3>
+    <select id="filter" aria-label="Filter by shop"></select><button id="download">Download Excel</button><button id="folder">Live Excel folder</button>
+    <table><thead><tr><th>#<th>Date<th>Shop<th>Product<th>Qty<th>Unit price<th>Total<th>Scanned by<th></tr></thead><tbody id="grid"></tbody><tfoot id="gridsum"></tfoot></table></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script type="module">
+const V='https://www.gstatic.com/firebasejs/13.5.0/firebase-';
+const {initializeApp}=await import(V+'app.js');
+const A=await import(V+'auth.js');
+const F=await import(V+'firestore.js');
+const {getAI,getGenerativeModel,GoogleAIBackend}=await import(V+'ai.js');
+
+// 1. PASTE YOUR FIREBASE CONFIG AND ADMIN EMAIL HERE
+const firebaseConfig={apiKey:"PASTE",authDomain:"PASTE",projectId:"PASTE",appId:"PASTE"};
+const ADMIN_EMAIL="admin@example.com";
+const MODEL="gemini-3.8-flash";
+
+const app=initializeApp(firebaseConfig), auth=A.getAuth(app), db=F.getFirestore(app);
+const model=getGenerativeModel(getAI(app,{backend:new GoogleAIBackend()}),{model:MODEL,generationConfig:{responseMimeType:"application/json"}});
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const sum=items=>items.reduce((s,i)=>s+i.qty*i.price,0), f3=v=>v.toFixed(3);
+const MAIN=['Meja shop','Salehe shop'];
+let asAdmin=false,isAdmin=false,sales=[],added=[],stops=[],dir=null,queue=Promise.resolve();
+
+function tab(a){asAdmin=a;$('tabAdmin').className=a?'':'off';$('tabUser').className=a?'off':''}
+$('tabAdmin').onclick=()=>tab(true);$('tabUser').onclick=()=>tab(false);
+$('signin').onclick=async()=>{
+  const email=$('email').value.trim().toLowerCase();
+  if(asAdmin!==(email===ADMIN_EMAIL.toLowerCase()))return say(asAdmin?'This is not the admin account.':'Use the Admin login tab for this account.');
+  try{await A.signInWithEmailAndPassword(auth,email,$('pass').value);say('')}catch(e){say('Login failed. Check the email and password.')}
+};
+$('logout').onclick=()=>A.signOut(auth);
+
+A.onAuthStateChanged(auth,user=>{
+  stops.forEach(s=>s());stops=[];sales=[];added=[];dir=null;$('pass').value='';
+  isAdmin=!!user&&user.email===ADMIN_EMAIL.toLowerCase();
+  $('login').hidden=!!user;$('logout').hidden=!user;
+  $('admin').hidden=!isAdmin;$('scanner').hidden=!user||isAdmin;
+  render();
+  if(!user)return;
+  const fail=e=>say(e.message);
+  stops.push(F.onSnapshot(F.collection(db,'shops'),s=>{added=s.docs.map(d=>d.data().name);render()},fail));
+  const col=F.collection(db,'sales');
+  stops.push(F.onSnapshot(isAdmin?col:F.query(col,F.where('uid','==',user.uid)),s=>{
+    sales=s.docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>b.date.localeCompare(a.date));
+    render();
+    if(dir)new Set(s.docChanges().map(c=>c.doc.data().shop)).forEach(write);
+  },fail));
+});
+
+const shops=()=>[...new Set([...MAIN,...added,...sales.map(s=>s.shop)])];
+function options(el,list,first){
+  const old=el.value;el.textContent='';
+  if(first)el.add(new Option(first,''));
+  list.forEach(n=>el.add(new Option(n,n)));
+  if(list.includes(old))el.value=old;
+}
+function row(body,values,sale){
+  const tr=body.insertRow();
+  values.forEach(v=>tr.insertCell().textContent=v);
+  if(sale){
+    const b=document.createElement('button');b.textContent='Delete receipt';
+    b.onclick=()=>F.deleteDoc(F.doc(db,'sales',sale.id)).catch(e=>say(e.message));
+    tr.insertCell().append(b);
+  }
+}
+function render(){
+  options($('shop'),shops(),'Choose your shop');
+  options($('filter'),shops(),'All shops');
+  ['mine','grid','gridsum','stats','statsum'].forEach(i=>$(i).textContent='');
+  if(!isAdmin)return sales.forEach(s=>row($('mine'),[s.date,s.shop,s.items.map(i=>i.name+' ×'+i.qty).join(', '),f3(sum(s.items))],s));
+  const now=new Date(),today=iso(now),w=new Date(now);w.setDate(w.getDate()-w.getDay());const week=iso(w);
+  const tests=[d=>d===today,d=>d>=week&&d<=today,d=>d.startsWith(today.slice(0,7)),d=>d.startsWith(today.slice(0,4)),()=>true];
+  const total=list=>sum(list.flatMap(s=>s.items)), all=total(sales);
+  const data=shops().map(n=>{const l=sales.filter(s=>s.shop===n);return{n,l,t:total(l)}}).sort((a,b)=>b.t-a.t);
+  data.forEach(({n,l,t})=>{
+    const q={};l.flatMap(s=>s.items).forEach(i=>{if(i.price>0)q[i.name]=(q[i.name]||0)+i.qty});
+    const top=Object.entries(q).sort((a,b)=>b[1]-a[1])[0];
+    row($('stats'),[n,...tests.map(ok=>f3(total(l.filter(s=>ok(s.date))))),(all?t/all*100:0).toFixed(1)+'%',l.length,f3(l.length?t/l.length:0),top?top[0]:'-']);
+  });
+  row($('statsum'),['All shops',...tests.map(ok=>f3(total(sales.filter(s=>ok(s.date))))),all?'100%':'0%',sales.length,f3(sales.length?all/sales.length:0),'']);
+  $('best').textContent=!all?'No sales yet.':data[1]&&data[0].t===data[1].t?'The top shops are tied.':data[0].n+' sells the most: '+f3(data[0].t)+' all time.';
+  const shown=sales.filter(s=>!$('filter').value||s.shop===$('filter').value);
+  let n=0,qty=0;
+  shown.forEach(s=>s.items.forEach((i,k)=>{
+    qty+=i.qty;
+    row($('grid'),[++n,s.date,s.shop,i.name,i.qty,f3(i.price),f3(i.qty*i.price),s.by],k?null:s);
+  }));
+  row($('gridsum'),['','Total','','',qty,'',f3(total(shown)),'']);
+}
+$('filter').onchange=render;
+
+$('addshop').onclick=async()=>{
+  const name=$('newshop').value.trim();if(!name)return say('Type the shop name first.');
+  const same=shops().find(n=>n.toLowerCase()===name.toLowerCase());
+  if(!same){F.addDoc(F.collection(db,'shops'),{name}).catch(e=>say(e.message));added.push(name);render()}
+  $('shop').value=same||name;$('newshop').value='';say('Shop selected.');
+};
+
+document.querySelectorAll('.photo').forEach(input=>input.onchange=async()=>{
+  const file=input.files[0];input.value='';if(!file)return;
+  const shop=$('shop').value, user=auth.currentUser;
+  if(!shop)return say('Choose your shop first, then add the photo.');
+  say('Reading the receipt…');
+  try{
+    const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(file)});
+    const res=await model.generateContent(['Read this receipt. Return JSON {"date":"YYYY-MM-DD"|null,"items":[{"name":string,"qty":number,"price":number}]}. price is for ONE unit. Add tax or discounts as items only if not already in item prices. Do not guess.',{inlineData:{data,mimeType:file.type}}]);
+    const r=JSON.parse(res.response.text());
+    const items=(r.items||[]).map(i=>({name:String(i.name||''),qty:Number(i.qty)||1,price:Number(i.price)||0}));
+    if(!items.length)return say('No items found. Try a clearer photo.');
+    const date=/^\d{4}-\d\d-\d\d$/.test(r.date)?r.date:iso(new Date());
+    F.addDoc(F.collection(db,'sales'),{shop,date,items,uid:user.uid,by:user.email}).catch(e=>say(e.message));
+    say('Saved to '+shop+', total '+f3(sum(items))+'. Check it under My receipts.');
+  }catch(e){say('Could not read it: '+e.message)}
+});
+
+function book(shop){
+  const list=sales.filter(s=>!shop||s.shop===shop);
+  const rows=[['Date','Shop','Product','Quantity','Unit price','Total']];
+  list.forEach(s=>s.items.forEach(i=>{const n=rows.length+1;rows.push([s.date,s.shop,i.name,i.qty,i.price,{t:'n',f:`D${n}*E${n}`,v:i.qty*i.price,z:'0.000'}])}));
+  const end=rows.length;
+  if(end>1)rows.push(['Grand total','','','','',{t:'n',f:`SUM(F2:F${end})`,v:sum(list.flatMap(s=>s.items)),z:'0.000'}]);
+  const ws=XLSX.utils.aoa_to_sheet(rows);ws['!cols']=[{wch:12},{wch:16},{wch:30},{wch:10},{wch:12},{wch:12}];
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Sales');return wb;
+}
+const clean=n=>(n.replace(/[\\/:*?"<>|.]/g,'').trim()||'shop')+'.xlsx';
+function write(shop){
+  queue=queue.then(async()=>{
+    const out=await (await dir.getFileHandle(clean(shop),{create:true})).createWritable();
+    await out.write(XLSX.write(book(shop),{bookType:'xlsx',type:'array'}));
+    await out.close();
+  }).catch(()=>say('Excel not written. Close the file, then choose the folder again.'));
+}
+$('download').onclick=()=>XLSX.writeFile(book($('filter').value),clean($('filter').value||'All shops'));
+$('folder').onclick=async()=>{
+  if(!window.showDirectoryPicker)return say('Use Chrome or Edge on a computer for this.');
+  try{dir=await showDirectoryPicker({mode:'readwrite'});shops().forEach(write);say('Excel files now update in “'+dir.name+'”.')}catch{}
+};
+</script>
+</body></html>

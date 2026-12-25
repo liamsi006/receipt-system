@@ -68,6 +68,11 @@ const ADMIN_EMAIL="ismailalawy10@yahoo.com";
 const MODEL="gemini-3.8-flash";
 
 const app=initializeApp(firebaseConfig), auth=A.getAuth(app), db=F.getFirestore(app);
+const AC=await import(V+'app-check.js');
+AC.initializeAppCheck(app,{
+  provider:new AC.ReCaptchaEnterpriseProvider('6Lf_71AuAAAAAPbB5dJMhCvylC-bk-a-TSyltMjz'),
+  isTokenAutoRefreshEnabled:true
+});
 const model=getGenerativeModel(getAI(app,{backend:new GoogleAIBackend()}),{model:MODEL,generationConfig:{responseMimeType:"application/json"}});
 const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
 const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
